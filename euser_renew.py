@@ -606,10 +606,13 @@ class AccountConfig:
 class GlobalConfig:
     """全局配置"""
     def __init__(self, telegram_bot_token: str = "", telegram_chat_id: str = "",
-                 bark_url: str = "", max_workers: int = 3, max_login_retries: int = 5):
+                 bark_url: str = "", wecom_webhook: str = "", wecom_notify: bool = True,
+                 max_workers: int = 3, max_login_retries: int = 5):
         self.telegram_bot_token = (telegram_bot_token or "").strip()
         self.telegram_chat_id = (telegram_chat_id or "").strip()
         self.bark_url = (bark_url or "").strip()
+        self.wecom_webhook = (wecom_webhook or "").strip()
+        self.wecom_notify = wecom_notify
         self.max_workers = max_workers
         self.max_login_retries = max_login_retries
 
@@ -621,10 +624,14 @@ class LoginFatalError(Exception):
 # ============== 配置加载 ==============
 def load_global_config() -> GlobalConfig:
     """从环境变量加载全局配置"""
+    wecom_notify_raw = os.getenv("WECOM_NOTIFY", "true").strip().lower()
+    wecom_notify = wecom_notify_raw not in ("0", "false", "no", "off")
     return GlobalConfig(
         telegram_bot_token=os.getenv("TG_BOT_TOKEN", ""),
         telegram_chat_id=os.getenv("TG_CHAT_ID", ""),
         bark_url=os.getenv("BARK_URL", ""),
+        wecom_webhook=os.getenv("WECOM_WEBHOOK", ""),
+        wecom_notify=wecom_notify,
         max_workers=_env_int("MAX_WORKERS", 3),
         max_login_retries=_env_int("MAX_LOGIN_RETRIES", 5),
     )
@@ -1815,11 +1822,54 @@ def send_telegram(message: str, config: GlobalConfig) -> None:
                     logger.error(f"❌ Telegram 通知异常（已重试 {max_attempts} 次）: {e}", exc_info=True)
 
 
+def send_wecom(content: str, config: GlobalConfig) -> None:
+    """发送企业微信群机器人 Webhook 通知（超长自动分段，网络异常或 HTTP 5xx 时最多重试 2 次）。"""
+    if not config.wecom_webhook or not config.wecom_notify:
+        logger.debug("未配置企业微信 Webhook 或已关闭企业微信通知，跳过")
+        return
+
+    # 企业微信 text.content 上限 2048 字节，按 600 字符安全分段（中文 3 字节/字 <= 1800 字节）
+    chunks = _split_message_chunks(content, max_len=600)
+    max_attempts = 3
+
+    for idx, chunk in enumerate(chunks, start=1):
+        data = {
+            "msgtype": "text",
+            "text": {"content": chunk},
+        }
+        for attempt in range(1, max_attempts + 1):
+            try:
+                response = requests.post(config.wecom_webhook, json=data, timeout=15)
+                if response.status_code == 200:
+                    result = response.json()
+                    if result.get("errcode") == 0:
+                        suffix = f" ({idx}/{len(chunks)})" if len(chunks) > 1 else ""
+                        logger.info(f"✅ 企业微信 Webhook 通知发送成功{suffix}")
+                    else:
+                        logger.error(f"❌ 企业微信 Webhook 通知失败: {result.get('errmsg', '未知错误')}")
+                    break
+                if response.status_code >= 500 and attempt < max_attempts:
+                    logger.warning(
+                        f"⚠️ 企业微信 Webhook 返回 HTTP {response.status_code}（第 {attempt}/{max_attempts} 次），2 秒后重试..."
+                    )
+                    time.sleep(2)
+                    continue
+                logger.error(f"❌ 企业微信 Webhook 通知失败: HTTP {response.status_code} - {response.text[:200]}")
+                break
+            except Exception as e:
+                if attempt < max_attempts:
+                    logger.warning(f"⚠️ 企业微信 Webhook 通知异常（第 {attempt}/{max_attempts} 次）: {e}，2 秒后重试...")
+                    time.sleep(2)
+                else:
+                    logger.error(f"❌ 企业微信 Webhook 通知异常（已重试 {max_attempts} 次）: {e}", exc_info=True)
+
+
 def send_notification(title: str, message: str, config: GlobalConfig) -> None:
-    """统一发送通知（支持 Telegram 和 Bark）"""
+    """统一发送通知（支持 Telegram、Bark 和企业微信 Webhook）"""
     send_telegram(message, config)
     plain_message = html.unescape(re.sub(r'<[^>]+>', '', message))
     send_bark(title, plain_message, config)
+    send_wecom(plain_message, config)
 
 
 def process_account(account_config: AccountConfig, global_config: GlobalConfig) -> Dict:

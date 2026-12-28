@@ -2,7 +2,7 @@ name: EUserv Daily Renew
 
 on:
   schedule:
-    - cron: '37 12 * * *' # 北京时间 20:37（避开整点拥堵）
+    - cron: '0 2 * * *' # 北京时间 10:00
   workflow_dispatch:
 
 permissions:
@@ -102,6 +102,8 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           BARK_URL: ${{ secrets.BARK_URL }}
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          WECOM_NOTIFY: ${{ vars.WECOM_NOTIFY }}
         run: python euser_renew.py
 
       # 即使部分账号运行失败，只要本地生成或更新了信任设备 Cookie 就持久化保存
